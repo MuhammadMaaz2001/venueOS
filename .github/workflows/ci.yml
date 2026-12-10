@@ -145,6 +145,90 @@ jobs:
         if: failure()
         run: docker compose logs --no-color --tail 100
 
+  e2e-production:
+    name: Web e2e on the production build (next build + next start)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # The same stack as `e2e`, built and started the way it ships. Some faults exist only here (a prerendered page has no
+    # CSP nonce, so the browser blocks all of its scripts; `next dev` renders every page per request and hides it).
+    env:
+      # NODE_ENV is NOT set for the job: with `production` pnpm would skip the dev dependencies the build needs. The
+      # servers get it where they are started.
+      DATABASE_URL: postgresql://venueos_app:app_password@localhost:5432/venueos
+      AUTH_DATABASE_URL: postgresql://venueos_auth:auth_password@localhost:5432/venueos
+      JOBS_DATABASE_URL: postgresql://venueos_jobs:jobs_password@localhost:5432/venueos
+      MIGRATE_DATABASE_URL: postgresql://venueos_migrator:migrator_password@localhost:5432/venueos
+      E2E_AUTH_DATABASE_URL: postgresql://venueos_auth:auth_password@localhost:5432/venueos
+      APP_ORIGIN: http://localhost:3000
+      API_INTERNAL_URL: http://localhost:4000
+      # 32 bytes of 7: a throwaway test key, never a real one (the API tests use the same).
+      FIELD_ENCRYPTION_KEYS: '{"active":"k1","keys":{"k1":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="}}'
+      EMAIL_PROVIDER: smtp
+      SMTP_URL: smtp://localhost:1025
+      EMAIL_FROM_ADDRESS: bookings@venueos.test
+      S3_BUCKET: venueos-local
+      S3_REGION: us-east-1
+      S3_ENDPOINT: http://localhost:9100
+      S3_FORCE_PATH_STYLE: 'true'
+      S3_SSE: none
+      SCHEDULER_ENABLED: 'false'
+      # Every browser of the run is one address, and a built app asks faster than the dev server.
+      THROTTLE_LIMIT: '2000'
+      # Playwright must test the servers started below and never fall back to `pnpm dev`.
+      E2E_EXTERNAL_SERVER: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: corepack enable
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Start Postgres 16, Mailpit and SeaweedFS (docker compose)
+        run: docker compose up -d --wait postgres mailpit s3
+      - name: Migrate the database (as venueos_migrator, like staging and production)
+        run: pnpm --filter @venueos/db db:deploy
+      # API_INTERNAL_URL is baked into the web build; the value here is also next.config.ts's default.
+      - name: Build everything (includes next build)
+        run: pnpm build
+      - name: Seed the platform plans
+        run: pnpm --filter @venueos/db db:seed
+        env:
+          NODE_ENV: production
+      - name: Install Playwright Chromium
+        run: pnpm --filter @venueos/web exec playwright install --with-deps chromium
+      - name: Start api, worker and web (next start)
+        env:
+          NODE_ENV: production
+        run: |
+          mkdir -p e2e-logs
+          for app in api worker web; do
+            nohup pnpm --filter "@venueos/$app" start > "e2e-logs/$app.log" 2>&1 &
+          done
+      - name: Wait for the apps
+        run: |
+          for url in http://localhost:4000/health/ready http://localhost:3000/login; do
+            timeout 120 bash -c "until curl -fsS -o /dev/null $url; do sleep 3; done" || {
+              echo "::error::$url did not come up within 2 minutes"
+              tail -n 50 e2e-logs/*.log
+              exit 1
+            }
+          done
+      - name: Journeys
+        run: pnpm --filter @venueos/web e2e --project=journeys
+      - name: Upload traces and server logs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: e2e-production-results
+          path: |
+            apps/web/e2e/.results
+            e2e-logs
+          retention-days: 7
+      - name: Service logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail 100
+
   audit:
     name: Dependency audit
     runs-on: ubuntu-24.04

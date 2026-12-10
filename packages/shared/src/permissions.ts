@@ -37,6 +37,7 @@ export const PERMISSION_GROUPS = {
     'booking.cancel',
     'booking.edit_locked',
     'booking.override_rules',
+    'bookings.record_past',
   ],
   money: [
     'payment.view',

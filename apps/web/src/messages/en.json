@@ -566,6 +566,7 @@
     "booking_cancel": "Cancel bookings",
     "booking_edit_locked": "Edit bookings inside the guest-lock window",
     "booking_override_rules": "Override venue rules",
+    "bookings_record_past": "Record past events from old registers",
     "payment_view": "View payments",
     "payment_record": "Record payments",
     "payment_reverse": "Reverse payments",
@@ -758,6 +759,7 @@
       "booking_confirm": "Booking confirmed",
       "booking_cancel": "Booking cancelled",
       "booking_restore": "Booking restored",
+      "booking_record_past": "Past event recorded",
       "booking_update": "Booking changed",
       "booking_session_add": "Session added",
       "booking_session_update": "Session changed",
@@ -1515,9 +1517,11 @@
         "rehold": "Hold again",
         "confirm": "Confirm",
         "restore": "Restore",
-        "cancel": "Cancel booking"
+        "cancel": "Cancel booking",
+        "recordPast": "Record as past event"
       },
       "done": {
+        "record-past": "The past event was recorded.",
         "extend-hold": "The hold was extended.",
         "rehold": "The slot is held again.",
         "restore": "The booking was restored."
@@ -1608,6 +1612,7 @@
         "booking_confirm": "Booking confirmed",
         "booking_cancel": "Booking cancelled",
         "booking_restore": "Booking restored",
+        "booking_record_past": "Past event recorded",
         "booking_update": "Booking changed",
         "booking_session_add": "Session added",
         "booking_session_update": "Session changed",

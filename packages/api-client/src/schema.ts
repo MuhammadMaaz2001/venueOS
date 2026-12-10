@@ -1408,6 +1408,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/bookings/{id}/record-past": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record an old event: DRAFT -> CONFIRMED
+         * @description For a draft whose dates are all over at the venue. No hold, no expiry, no payment schedule and no email; an overlap is still 409 SLOT_TAKEN. Audited as `booking.record_past`.
+         */
+        post: operations["BookingsController_recordPast"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/bookings/{id}/confirm": {
         parameters: {
             query?: never;
@@ -1984,7 +2004,7 @@ export interface components {
             data: {
                 id: string;
                 name: string;
-                permissions: ("tenant.settings.manage" | "billing.manage" | "staff.manage" | "role.manage" | "audit.view" | "template.manage" | "venue.view" | "venue.manage" | "catalogue.view" | "catalogue.manage" | "pricing.view" | "pricing.manage" | "customer.view" | "customer.manage" | "customer.view_sensitive" | "lead.view" | "lead.manage" | "quotation.manage" | "quotation.send" | "booking.view" | "booking.view_prices" | "booking.create" | "booking.edit" | "booking.hold" | "booking.extend_hold" | "booking.confirm" | "booking.confirm_override" | "booking.cancel" | "booking.edit_locked" | "booking.override_rules" | "payment.view" | "payment.record" | "payment.reverse" | "payment.refund.request" | "payment.refund.approve" | "eventsheet.view" | "vendor.view" | "vendor.manage" | "expense.view" | "expense.record" | "expense.reverse" | "inventory.view" | "inventory.record" | "inventory.adjust" | "report.view" | "report.financial")[];
+                permissions: ("tenant.settings.manage" | "billing.manage" | "staff.manage" | "role.manage" | "audit.view" | "template.manage" | "venue.view" | "venue.manage" | "catalogue.view" | "catalogue.manage" | "pricing.view" | "pricing.manage" | "customer.view" | "customer.manage" | "customer.view_sensitive" | "lead.view" | "lead.manage" | "quotation.manage" | "quotation.send" | "booking.view" | "booking.view_prices" | "booking.create" | "booking.edit" | "booking.hold" | "booking.extend_hold" | "booking.confirm" | "booking.confirm_override" | "booking.cancel" | "booking.edit_locked" | "booking.override_rules" | "bookings.record_past" | "payment.view" | "payment.record" | "payment.reverse" | "payment.refund.request" | "payment.refund.approve" | "eventsheet.view" | "vendor.view" | "vendor.manage" | "expense.view" | "expense.record" | "expense.reverse" | "inventory.view" | "inventory.record" | "inventory.adjust" | "report.view" | "report.financial")[];
                 limits: {
                     maxDiscountPct: number;
                 };
@@ -2002,7 +2022,7 @@ export interface components {
         RoleResponseDto: {
             id: string;
             name: string;
-            permissions: ("tenant.settings.manage" | "billing.manage" | "staff.manage" | "role.manage" | "audit.view" | "template.manage" | "venue.view" | "venue.manage" | "catalogue.view" | "catalogue.manage" | "pricing.view" | "pricing.manage" | "customer.view" | "customer.manage" | "customer.view_sensitive" | "lead.view" | "lead.manage" | "quotation.manage" | "quotation.send" | "booking.view" | "booking.view_prices" | "booking.create" | "booking.edit" | "booking.hold" | "booking.extend_hold" | "booking.confirm" | "booking.confirm_override" | "booking.cancel" | "booking.edit_locked" | "booking.override_rules" | "payment.view" | "payment.record" | "payment.reverse" | "payment.refund.request" | "payment.refund.approve" | "eventsheet.view" | "vendor.view" | "vendor.manage" | "expense.view" | "expense.record" | "expense.reverse" | "inventory.view" | "inventory.record" | "inventory.adjust" | "report.view" | "report.financial")[];
+            permissions: ("tenant.settings.manage" | "billing.manage" | "staff.manage" | "role.manage" | "audit.view" | "template.manage" | "venue.view" | "venue.manage" | "catalogue.view" | "catalogue.manage" | "pricing.view" | "pricing.manage" | "customer.view" | "customer.manage" | "customer.view_sensitive" | "lead.view" | "lead.manage" | "quotation.manage" | "quotation.send" | "booking.view" | "booking.view_prices" | "booking.create" | "booking.edit" | "booking.hold" | "booking.extend_hold" | "booking.confirm" | "booking.confirm_override" | "booking.cancel" | "booking.edit_locked" | "booking.override_rules" | "bookings.record_past" | "payment.view" | "payment.record" | "payment.reverse" | "payment.refund.request" | "payment.refund.approve" | "eventsheet.view" | "vendor.view" | "vendor.manage" | "expense.view" | "expense.record" | "expense.reverse" | "inventory.view" | "inventory.record" | "inventory.adjust" | "report.view" | "report.financial")[];
             limits: {
                 maxDiscountPct: number;
             };
@@ -2022,7 +2042,7 @@ export interface components {
         UpdateRoleDto: {
             rev: number;
             name?: string;
-            permissions?: ("tenant.settings.manage" | "billing.manage" | "staff.manage" | "role.manage" | "audit.view" | "template.manage" | "venue.view" | "venue.manage" | "catalogue.view" | "catalogue.manage" | "pricing.view" | "pricing.manage" | "customer.view" | "customer.manage" | "customer.view_sensitive" | "lead.view" | "lead.manage" | "quotation.manage" | "quotation.send" | "booking.view" | "booking.view_prices" | "booking.create" | "booking.edit" | "booking.hold" | "booking.extend_hold" | "booking.confirm" | "booking.confirm_override" | "booking.cancel" | "booking.edit_locked" | "booking.override_rules" | "payment.view" | "payment.record" | "payment.reverse" | "payment.refund.request" | "payment.refund.approve" | "eventsheet.view" | "vendor.view" | "vendor.manage" | "expense.view" | "expense.record" | "expense.reverse" | "inventory.view" | "inventory.record" | "inventory.adjust" | "report.view" | "report.financial")[];
+            permissions?: ("tenant.settings.manage" | "billing.manage" | "staff.manage" | "role.manage" | "audit.view" | "template.manage" | "venue.view" | "venue.manage" | "catalogue.view" | "catalogue.manage" | "pricing.view" | "pricing.manage" | "customer.view" | "customer.manage" | "customer.view_sensitive" | "lead.view" | "lead.manage" | "quotation.manage" | "quotation.send" | "booking.view" | "booking.view_prices" | "booking.create" | "booking.edit" | "booking.hold" | "booking.extend_hold" | "booking.confirm" | "booking.confirm_override" | "booking.cancel" | "booking.edit_locked" | "booking.override_rules" | "bookings.record_past" | "payment.view" | "payment.record" | "payment.reverse" | "payment.refund.request" | "payment.refund.approve" | "eventsheet.view" | "vendor.view" | "vendor.manage" | "expense.view" | "expense.record" | "expense.reverse" | "inventory.view" | "inventory.record" | "inventory.adjust" | "report.view" | "report.financial")[];
             limits?: {
                 maxDiscountPct: number;
             };
@@ -6407,6 +6427,31 @@ export interface operations {
         };
     };
     BookingsController_rehold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevOnlyDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookingDetailResponseDto"];
+                };
+            };
+        };
+    };
+    BookingsController_recordPast: {
         parameters: {
             query?: never;
             header?: never;

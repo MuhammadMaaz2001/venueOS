@@ -104,13 +104,18 @@ export class VenuesService {
     }
     return this.tenantDb.tx(async (tx) => {
       await this.planLimits.assertRoom(tx, tenantId, 'maxVenues');
+      // A venue keeps the zone its bookings are made in: a later change of the workspace's zone must not move them.
+      const tenant = await tx.tenant.findFirstOrThrow({
+        where: { id: tenantId },
+        select: { timezone: true },
+      });
       const created = await tx.venue.create({
         data: {
           tenantId,
           name: input.name,
           address: blankToNull(input.address) ?? null,
           city: blankToNull(input.city) ?? null,
-          timezone: input.timezone ?? null,
+          timezone: input.timezone ?? tenant.timezone,
           opensAt: input.opensAt ?? null,
           closesAt: input.closesAt ?? null,
           localRules: input.localRules ?? {},

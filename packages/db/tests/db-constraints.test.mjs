@@ -829,6 +829,23 @@ test('modules 6-8 bookings: hold_warned_at does not bump rev, every other change
   await sql(app, T1, `UPDATE bookings SET suggested_refund = 0, cancelled_from = 'TENTATIVE' WHERE id = 'bkw'`);
 });
 
+test('modules 6-8 bookings: an expired hold can be neither confirmed nor extended; it can expire and be held again', async () => {
+  await sql(
+    app,
+    T1,
+    `INSERT INTO bookings (id, tenant_id, venue_id, customer_id, currency, status, number, hold_expires_at, updated_at)
+     VALUES ('bkx','t1','v1','c1','PKR','TENTATIVE','BK-2031-9002', now() - interval '1 minute', now())`,
+  );
+  const update = (set) => sql(app, T1, `UPDATE bookings SET ${set} WHERE id = 'bkx'`);
+  await rejects(update(`status = 'CONFIRMED', hold_expires_at = NULL`), /bookings_hold_expired/);
+  await rejects(update(`hold_expires_at = now() + interval '1 day'`), /bookings_hold_expired/);
+  await rejects(update(`hold_expires_at = NULL`), /bookings_hold_expired/);
+  await update(`notes = 'other changes are still allowed'`);
+  await update(`status = 'EXPIRED'`);
+  await update(`status = 'TENTATIVE', hold_expires_at = now() + interval '1 day'`);
+  await update(`status = 'CONFIRMED', hold_expires_at = NULL`);
+});
+
 test('modules 6-8 sessions: guest ranges are checked; frozen pricing and add-on input are stored', async () => {
   const insert = (id, guests, guaranteed) =>
     sql(

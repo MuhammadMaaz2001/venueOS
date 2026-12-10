@@ -55,6 +55,13 @@ describe('venues endpoints', () => {
       expect(audit).toHaveLength(1);
     });
 
+    it('201: a venue created without a time zone stores the workspace’s', async () => {
+      const { auth } = await setupCaller(world, t);
+      const res = await t.http().post('/v1/venues').set(auth).send({ name: 'No zone given' });
+      expect(res.status).toBe(201);
+      expect(res.body.timezone).toBe('Asia/Karachi');
+    });
+
     it('400: rejects an empty name, a bad time and a half-set opening window', async () => {
       const { auth } = await setupCaller(world, t);
       const empty = await t.http().post('/v1/venues').set(auth).send({ name: '  ' });

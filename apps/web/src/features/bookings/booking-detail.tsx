@@ -1,6 +1,7 @@
 'use client';
 
 import type { BookingDetailDto, QuotationVersionDto } from '@venueos/shared';
+import { localDateIn } from '@venueos/shared';
 import { ArrowLeft, Download, MessageCircle, Pencil, Send } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import Link from 'next/link';
@@ -22,7 +23,7 @@ import {
   useCancelSession,
   useSendQuotation,
 } from './api';
-import { offeredActions, subtract } from './logic';
+import { mayRecordPast, offeredActions, subtract } from './logic';
 import { HoldCountdown, StatusBadge } from './parts';
 import { PaymentsPanel } from '../payments/payments-panel';
 import { Tabs } from '@/components/tabs';
@@ -403,7 +404,7 @@ function Timeline({ booking }: { booking: BookingDetailDto }) {
 /** One booking: status and hold timer, the actions, sessions, the priced lines, the quotation versions and the timeline. */
 export function BookingDetail({ id }: { id: string }) {
   const t = useTranslations('Bookings.detail');
-  const { can } = useSession();
+  const { can, tenant } = useSession();
   const format = useFormatters();
   const booking = useBooking(id);
   const action = useBookingAction();
@@ -427,7 +428,7 @@ export function BookingDetail({ id }: { id: string }) {
         return can('booking.cancel');
     }
   };
-  const simple = async (name: 'extend-hold' | 'rehold' | 'restore') => {
+  const simple = async (name: 'extend-hold' | 'rehold' | 'restore' | 'record-past') => {
     if (!data) return;
     try {
       await action.mutateAsync({ action: name, id: data.id, body: { rev: data.rev } });
@@ -487,6 +488,23 @@ export function BookingDetail({ id }: { id: string }) {
                     <Pencil aria-hidden />
                     {t('edit')}
                   </Link>
+                </Button>
+              ) : null}
+              {data &&
+              can('bookings.record_past') &&
+              mayRecordPast(
+                data.status,
+                data.sessions,
+                localDateIn(new Date(), tenant.timezone),
+              ) ? (
+                <Button
+                  size="lg"
+                  className="h-10"
+                  disabled={action.isPending}
+                  onClick={() => void simple('record-past')}
+                  data-testid="action-record-past"
+                >
+                  {t('actions.recordPast')}
                 </Button>
               ) : null}
               {allowed('hold') ? (

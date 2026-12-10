@@ -9,6 +9,10 @@ When code and this file disagree, this file wins until it is deliberately change
   component spaces; booking it blocks every component, and booking a component blocks it.
 - Combined spaces cannot contain other combined spaces, and all components belong to the same
   venue (both enforced by database triggers).
+- **Changing a combined space's components.** An added hall is blocked at once for every booking of the combined space that
+  still has calendar time ahead (cancelled and expired ones too, so a restore or new hold covers it), with the hall's
+  current buffers. If the hall is already taken for one of those times the whole change is refused (`409 SLOT_TAKEN`).
+  Removing a hall does not free it for existing bookings; they keep what they were sold.
 - **Slot templates** per venue:
   - `FIXED`: named shift with start/end (Lunch 12:00–16:00, Dinner 19:00–23:30). An end earlier
     than the start means it ends the next day.
@@ -34,7 +38,7 @@ When code and this file disagree, this file wins until it is deliberately change
 
 | Status | Blocks calendar | Entered by | Leaves to |
 | --- | --- | --- | --- |
-| `DRAFT` | No | Creating a quotation | TENTATIVE, CANCELLED |
+| `DRAFT` | No | Creating a quotation | TENTATIVE, CANCELLED; CONFIRMED only as a past record |
 | `TENTATIVE` | Yes, until `holdExpiresAt` | Hold (optional token) | CONFIRMED, CANCELLED, EXPIRED |
 | `CONFIRMED` | Yes | Required advance received | COMPLETED, CANCELLED |
 | `COMPLETED` | Yes (history) | Day after the last session, by job, if balance is paid; otherwise stays CONFIRMED and appears in receivables | — |
@@ -46,11 +50,25 @@ When code and this file disagree, this file wins until it is deliberately change
   quotation has its own number (§13).
 - Hold duration `[holdHours = 48]`; an agent may extend once by `[holdHours]`
   (`bookings.hold_extensions` counts extensions); further extensions need `booking.extend_hold`.
+- **Past dates.** A session whose date is already over in the venue's time zone cannot be held: not by a hold, a re-hold, a
+  restore to TENTATIVE, or by adding or moving a session of a held or confirmed booking (`422`, no override). Drafts and
+  quotations are not checked, and a session that has already happened does not stop changes to the other sessions.
+- **Past records** (old events from the paper register). With `bookings.record_past` (Owner and Branch manager by default),
+  a DRAFT whose dates are all over is recorded straight as CONFIRMED: it gets a booking number, no hold, no expiry and no
+  payment schedule (the register has no due dates), and the calendar still refuses an overlap (`409 SLOT_TAKEN`). Nothing is
+  emailed by itself about it, neither receipts nor payment reminders; staff may still send a receipt by hand. Venue rules
+  are not checked: the event already happened. It is audited as `booking.record_past` with who entered it. Payments are
+  recorded as usual (with the date the money was received), and the completion job makes it COMPLETED once they cover the
+  total; until then it shows in receivables. A past date still cannot be held by anyone.
 - Confirmation requires cleared payments ≥ `[advancePct = 50]%` of grand total, unless
   `booking.confirm_override` (reason required, audited). At confirmation the booking's
   cancellation policy tiers are **copied** into `bookings.cancellation_snapshot`.
 - Dates/spaces of a CONFIRMED booking can change only if the new slot is free (same constraint)
   and the price is re-quoted as a new version the customer accepts.
+- **Booked times stay.** Changing a booking never moves a session by itself: it keeps its booked start and end even if the
+  slot template has since been edited, limited to other weekdays or deactivated. The template as it is now applies only to
+  a new session and to a session whose slot is changed. Moving a session to another date keeps its clock times (and the
+  slot must then be active and offered that day).
 - A **session** can be cancelled on its own (`booking_sessions.status = CANCELLED`, with
   `cancelled_at`); its occupancy is released. Sessions are never deleted.
 - The calendar block (`space_occupancies.active`) is derived by the database from the booking
@@ -355,11 +373,14 @@ Where the rules above left a question open, this is what the code does.
 - **Quotes warn, holds block.** A quote reports taken slots and broken local rules (`warnings`) but is never refused for them.
   A hold answers `409 SLOT_TAKEN` (from the database constraint) or `422 LOCAL_RULE` (opening hours, minimum notice, minimum or
   maximum hours...) unless the caller has `booking.override_rules` and gives a reason.
+- **Venue time zone.** A venue stores a time zone when it is created (the workspace's unless one is given), so a later change of
+  the workspace's zone does not move its bookings. A venue created before this has none and uses the workspace's. Session times
+  are always read and rebuilt in that one zone.
 - **Buffers.** A combined space writes one occupancy row per component, each with the larger of the combined space's and the
   component's setup and cleanup buffers.
 - **Hold timer.** `holdHours` from the first hold; ONE extension by anyone with `booking.hold`, a second needs `booking.extend_hold`.
   A hold ends exactly at `holdExpiresAt`: the 5-minute scanner may take up to 5 minutes to notice, so confirm and extend re-check
-  the time themselves.
+  the time themselves (`422`), and a database trigger refuses it too.
 - **Confirm** needs cleared net receipts of at least `advancePct` of the grand total, else `422 ADVANCE_REQUIRED`, unless the caller
   has `booking.confirm_override` and a reason. The cancellation policy snapshot is refreshed at confirm (the policy in force when the
   customer committed wins). Confirming moves the lead to WON. The payment SCHEDULE (token, advance, balance rows) is generated by

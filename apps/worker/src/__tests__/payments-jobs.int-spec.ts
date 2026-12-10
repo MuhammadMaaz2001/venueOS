@@ -80,7 +80,11 @@ describe('payment jobs', () => {
 
   async function booking(
     w: World,
-    options: { status?: 'CONFIRMED' | 'TENTATIVE' | 'CANCELLED'; paidTotal?: string } = {},
+    options: {
+      status?: 'CONFIRMED' | 'TENTATIVE' | 'CANCELLED';
+      paidTotal?: string;
+      recordedPast?: boolean;
+    } = {},
   ): Promise<string> {
     const id = uid('bk');
     await fx.tenantDb.tx({ tenantId: w.tenantId }, (tx) =>
@@ -96,6 +100,7 @@ describe('payment jobs', () => {
           number: `BK-2027-${id.slice(-4)}`,
           grandTotal: '100000',
           paidTotal: options.paidTotal ?? '0',
+          ...(options.recordedPast ? { recordedPastAt: new Date() } : {}),
         },
       }),
     );
@@ -290,6 +295,17 @@ describe('payment jobs', () => {
       expect(await sentLogs(noMail, np.id)).toEqual([]);
     }, 180_000);
 
+    it('a payment on a past record gets its PDF but no email', async () => {
+      const w = await world();
+      const b = await booking(w, { paidTotal: '50000', recordedPast: true });
+      const p = await payment(w, b);
+      await renderReceipt(w, p.id, 'first');
+      await finished(p.id, 1);
+      expect(await receiptFile(w, p.id)).not.toBeNull();
+      expect(await sentLogs(w, p.id)).toEqual([]);
+      expect(await receiptMails(w.email)).toEqual([]);
+    }, 180_000);
+
     it('an unknown payment and a payment of another tenant fail permanently without a file', async () => {
       const w = await world();
       const other = await world();
@@ -448,6 +464,18 @@ describe('payment jobs', () => {
         { what: 'the reminder email' },
       );
       expect(mail?.Text).toContain('Balance payment of PKR 40,000.00');
+    }, 120_000);
+
+    it('a past record is never reminded', async () => {
+      const zone = zoneWithLocalHour(12);
+      const w = await world(zone);
+      const past = await booking(w, { recordedPast: true });
+      const old = await item(w, past, 'Balance', localDate(zone, -30));
+      const control = await item(w, await booking(w), 'Balance', localDate(zone, 1));
+      await scan();
+      await done(control);
+      expect(await runs(old)).toEqual([]);
+      expect(await reminded(w, old)).toBe(false);
     }, 120_000);
 
     it('a cancelled booking and a customer without an address get no email', async () => {

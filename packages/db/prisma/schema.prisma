@@ -789,6 +789,8 @@ model Booking {
   holdExpiresAt        DateTime?           @map("hold_expires_at") @db.Timestamptz(6)
   holdExtensions       Int                 @default(0) @map("hold_extensions")
   confirmedAt          DateTime?           @map("confirmed_at") @db.Timestamptz(6)
+  // Set when an old event was entered as a past record (docs/05 section 2): the jobs email nothing about it.
+  recordedPastAt       DateTime?           @map("recorded_past_at") @db.Timestamptz(6)
   cancelledAt          DateTime?           @map("cancelled_at") @db.Timestamptz(6)
   cancelReason         String?             @map("cancel_reason")
   cancellationPolicyId String?             @map("cancellation_policy_id")

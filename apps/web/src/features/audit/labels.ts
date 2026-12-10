@@ -40,6 +40,7 @@ export const AUDIT_ACTIONS: readonly string[] = [
   'booking.confirm',
   'booking.cancel',
   'booking.restore',
+  'booking.record_past',
   'booking.update',
   'booking.session.add',
   'booking.session.update',

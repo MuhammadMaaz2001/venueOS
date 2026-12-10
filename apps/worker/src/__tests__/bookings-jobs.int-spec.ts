@@ -207,13 +207,8 @@ describe('booking jobs', () => {
   });
 
   it('a hold that was extended in the meantime is not expired (the job re-checks)', async () => {
-    const b = await booking({});
-    await fx.tenantDb.tx({ tenantId }, (tx) =>
-      tx.booking.updateMany({
-        where: { id: b.id },
-        data: { holdExpiresAt: new Date(Date.now() + 48 * HOUR) },
-      }),
-    );
+    // What the job finds when the hold gained time after the scan queued it. (A lapsed hold cannot be extended.)
+    const b = await booking({ holdExpiresAt: new Date(Date.now() + 48 * HOUR) });
     await boss.send(
       JOB_NAMES.HOLDS_EXPIRE_RUN,
       { tenantId, bookingId: b.id },

@@ -62,6 +62,7 @@ export const DEFAULT_ROLES: readonly DefaultRoleDefinition[] = [
       'booking.confirm',
       'booking.cancel',
       'booking.edit_locked',
+      'bookings.record_past',
       'payment.view',
       'payment.record',
       'payment.refund.request',

@@ -5,6 +5,7 @@ import {
   holdTimer,
   indexCells,
   joinDistinct,
+  mayRecordPast,
   monthRange,
   offeredActions,
   shiftDate,
@@ -102,6 +103,17 @@ describe('what a booking can do', () => {
     expect(offeredActions('CANCELLED')).toEqual(['restore']);
     expect(offeredActions('EXPIRED')).toEqual(['rehold']);
     expect(offeredActions('COMPLETED')).toEqual([]);
+  });
+  it('offers a past record only for a draft whose live dates are all over', () => {
+    const on = (date: string, status: 'ACTIVE' | 'CANCELLED' = 'ACTIVE') => ({ date, status });
+    const today = '2026-12-10';
+    expect(mayRecordPast('DRAFT', [on('2026-12-09'), on('2020-01-01')], today)).toBe(true);
+    expect(mayRecordPast('DRAFT', [on('2026-12-09'), on('2027-01-01', 'CANCELLED')], today)).toBe(
+      true,
+    );
+    expect(mayRecordPast('DRAFT', [on('2026-12-09'), on('2026-12-10')], today)).toBe(false);
+    expect(mayRecordPast('DRAFT', [], today)).toBe(false);
+    expect(mayRecordPast('TENTATIVE', [on('2026-12-09')], today)).toBe(false);
   });
   it('tones', () => {
     expect(statusTone('TENTATIVE')).toBe('warning');

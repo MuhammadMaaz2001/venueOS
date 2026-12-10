@@ -4,6 +4,15 @@ import {
   SpaceSchema,
   SpaceSlotPricesResponseSchema,
 } from '@venueos/shared';
+import {
+  bookingWorld,
+  day,
+  getBooking,
+  heldBooking,
+  quoteBody,
+  session,
+} from '../../../__tests__/helpers/booking-fixtures';
+import type { BookingWorld } from '../../../__tests__/helpers/booking-fixtures';
 import { createTestApp } from '../../../__tests__/helpers/create-test-app';
 import type { TestApp } from '../../../__tests__/helpers/create-test-app';
 import {
@@ -241,6 +250,130 @@ describe('spaces endpoints', () => {
         .set(auth)
         .send({ rev: b.rev, componentIds: [a.id, c.id] });
       expect(physical.status).toBe(400);
+    });
+  });
+
+  describe('adding a hall to a combined space that already has bookings', () => {
+    const makeHallC = (fx: BookingWorld) =>
+      makeSpace(t, fx.c.auth, fx.venue.id, {
+        name: 'Hall C',
+        baseRent: '50000',
+        setupBufferMin: 30,
+      });
+    const getSpace = async (fx: BookingWorld, id: string) =>
+      (await t.http().get(`/v1/spaces/${id}`).set(fx.c.auth)).body;
+    const setComponents = async (fx: BookingWorld, componentIds: string[]) => {
+      const { rev } = await getSpace(fx, fx.hallAB.id);
+      return t
+        .http()
+        .patch(`/v1/spaces/${fx.hallAB.id}`)
+        .set(fx.c.auth)
+        .send({ rev, componentIds });
+    };
+    const book = (fx: BookingWorld, spaceId: string, date: string) =>
+      heldBooking(t, fx, quoteBody(fx, [session(fx, { spaceId, date })]));
+    const tryHold = async (fx: BookingWorld, spaceId: string, date: string) => {
+      const q = await t
+        .http()
+        .post('/v1/quotations')
+        .set(fx.c.auth)
+        .send(quoteBody(fx, [session(fx, { spaceId, date })]));
+      const b = await getBooking(t, fx, q.body.bookingId);
+      return t.http().post(`/v1/bookings/${b.id}/hold`).set(fx.c.auth).send({ rev: b.rev });
+    };
+    const rowsOn = (fx: BookingWorld, bookingId: string, spaceId: string) =>
+      world.db.tx({ tenantId: fx.c.tenant.id }, (tx) =>
+        tx.spaceOccupancy.findMany({ where: { spaceId, session: { bookingId } } }),
+      );
+
+    it('blocks the added hall for the bookings the combined space already has', async () => {
+      const fx = await bookingWorld(t, world);
+      const c = await makeHallC(fx);
+      const held = await book(fx, fx.hallAB.id, day(40));
+
+      const res = await setComponents(fx, [fx.hallA.id, fx.hallB.id, c.id]);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+
+      const [onA] = await rowsOn(fx, held.id, fx.hallA.id);
+      const [onC, ...more] = await rowsOn(fx, held.id, c.id);
+      expect(more).toHaveLength(0);
+      expect(onC?.active).toBe(true);
+      // Hall C's own 30 minutes of setup apply, the end is the same as on Hall A.
+      expect(onA!.startsAt.getTime() - onC!.startsAt.getTime()).toBe(30 * 60_000);
+      expect(onC!.endsAt).toEqual(onA!.endsAt);
+
+      const second = await tryHold(fx, c.id, day(40));
+      expect(second.status, JSON.stringify(second.body)).toBe(409);
+      expect(second.body.error.code).toBe('SLOT_TAKEN');
+    });
+
+    it('409: a hall that is already booked at that time cannot be added, nothing changes', async () => {
+      const fx = await bookingWorld(t, world);
+      const c = await makeHallC(fx);
+      await book(fx, c.id, day(41));
+      const held = await book(fx, fx.hallAB.id, day(41));
+      const before = await getSpace(fx, fx.hallAB.id);
+
+      const res = await setComponents(fx, [fx.hallA.id, fx.hallB.id, c.id]);
+      expect(res.status, JSON.stringify(res.body)).toBe(409);
+      expect(res.body.error.code).toBe('SLOT_TAKEN');
+      expect(await getSpace(fx, fx.hallAB.id)).toEqual(before);
+      expect(await rowsOn(fx, held.id, c.id)).toHaveLength(0);
+    });
+
+    it('covers cancelled bookings too, so a restore cannot double book; re-adding a hall works', async () => {
+      const fx = await bookingWorld(t, world);
+      const c = await makeHallC(fx);
+      const held = await book(fx, fx.hallAB.id, day(42));
+      const cancelled = await t
+        .http()
+        .post(`/v1/bookings/${held.id}/cancel`)
+        .set(fx.c.auth)
+        .send({ rev: held.rev, reason: 'The family moved abroad' });
+      expect(cancelled.status).toBe(200);
+
+      expect((await setComponents(fx, [fx.hallA.id, fx.hallB.id, c.id])).status).toBe(200);
+      await book(fx, c.id, day(42));
+      const restored = await t
+        .http()
+        .post(`/v1/bookings/${held.id}/restore`)
+        .set(fx.c.auth)
+        .send({ rev: cancelled.body.rev });
+      expect(restored.status, JSON.stringify(restored.body)).toBe(409);
+
+      // Taking a hall out and putting it back must not trip over the rows the bookings already hold.
+      expect((await setComponents(fx, [fx.hallA.id, fx.hallB.id])).status).toBe(200);
+      expect((await setComponents(fx, [fx.hallA.id, fx.hallB.id, c.id])).status).toBe(200);
+      expect(await rowsOn(fx, held.id, c.id)).toHaveLength(1);
+    });
+
+    it('a hold made while the hall is being added waits and blocks the new hall as well', async () => {
+      const fx = await bookingWorld(t, world);
+      const c = await makeHallC(fx);
+      const q = await t
+        .http()
+        .post('/v1/quotations')
+        .set(fx.c.auth)
+        .send(quoteBody(fx, [session(fx, { spaceId: fx.hallAB.id, date: day(43) })]));
+      const draft = await getBooking(t, fx, q.body.bookingId);
+
+      // The change, left uncommitted while the hold arrives (what a slow PATCH looks like to a second request).
+      let holding: Promise<{ status: number }> | undefined;
+      await world.db.tx({ tenantId: fx.c.tenant.id }, async (tx) => {
+        await tx.space.update({ where: { id: fx.hallAB.id }, data: { updatedAt: new Date() } });
+        await tx.spaceComponent.create({
+          data: { tenantId: fx.c.tenant.id, combinedSpaceId: fx.hallAB.id, componentSpaceId: c.id },
+        });
+        holding = t
+          .http()
+          .post(`/v1/bookings/${draft.id}/hold`)
+          .set(fx.c.auth)
+          .send({ rev: draft.rev })
+          .then((r) => r);
+        await new Promise((resolve) => setTimeout(resolve, 700));
+      });
+      expect((await holding!).status).toBe(200);
+      expect(await rowsOn(fx, draft.id, c.id)).toHaveLength(1);
     });
   });
 

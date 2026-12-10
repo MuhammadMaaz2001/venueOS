@@ -40,6 +40,7 @@ On every PR:
    `init-roles.sql` loaded; the test creates and drops its own database)
 4. `pnpm audit --prod`, gitleaks
 5. Build affected images
+6. Playwright journeys twice: against `pnpm dev`, and against a production build (`next build` + `next start`)
 
 On merge to `main`: build → deploy to staging → run migrations (`venueos_migrator`) →
 smoke tests → manual approval → production (migrate, then roll out api/worker, then web).

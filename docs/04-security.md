@@ -132,7 +132,7 @@ These rules are mandatory. A change that breaks one of them is not mergeable, ho
 | Tenant | `tenant.settings.manage`, `billing.manage`, `staff.manage`, `role.manage`, `audit.view`, `template.manage` |
 | Setup | `venue.view`, `venue.manage`, `catalogue.view`, `catalogue.manage`, `pricing.view`, `pricing.manage` |
 | CRM | `customer.view`, `customer.manage`, `customer.view_sensitive`, `lead.view`, `lead.manage` |
-| Bookings | `quotation.manage`, `quotation.send`, `booking.view`, `booking.view_prices`, `booking.create`, `booking.edit`, `booking.hold`, `booking.extend_hold`, `booking.confirm`, `booking.confirm_override`, `booking.cancel`, `booking.edit_locked`, `booking.override_rules` |
+| Bookings | `quotation.manage`, `quotation.send`, `booking.view`, `booking.view_prices`, `booking.create`, `booking.edit`, `booking.hold`, `booking.extend_hold`, `booking.confirm`, `booking.confirm_override`, `booking.cancel`, `booking.edit_locked`, `booking.override_rules`, `bookings.record_past` |
 | Money | `payment.view`, `payment.record`, `payment.reverse`, `payment.refund.request`, `payment.refund.approve` |
 | Operations | `eventsheet.view`, `vendor.view`, `vendor.manage`, `expense.view`, `expense.record`, `expense.reverse`, `inventory.view`, `inventory.record`, `inventory.adjust` |
 | Reports | `report.view`, `report.financial` |

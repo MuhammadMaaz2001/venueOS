@@ -666,6 +666,14 @@ const ISOLATION_CASES: Record<string, IsolationCase> = {
       body: { rev: 1 },
     }),
   },
+  'BookingsController.recordPast': {
+    owner: 404,
+    request: (v) => ({
+      method: 'post',
+      path: `/v1/bookings/${v.bookingId}/record-past`,
+      body: { rev: 1 },
+    }),
+  },
   'BookingsController.confirm': {
     owner: 404,
     request: (v) => ({

@@ -124,6 +124,16 @@ export function offeredActions(status: BookingStatus, cancelledFromKnown = true)
   return out;
 }
 
+/** An old event can be entered as a past record: a draft whose dates are all before `today` (the API decides again). */
+export function mayRecordPast(
+  status: BookingStatus,
+  sessions: readonly { date: string; status: 'ACTIVE' | 'CANCELLED' }[],
+  today: string,
+): boolean {
+  const live = sessions.filter((s) => s.status === 'ACTIVE');
+  return status === 'DRAFT' && live.length > 0 && live.every((s) => s.date < today);
+}
+
 /** `Mehndi, Barat` from the distinct names, in order. */
 export function joinDistinct(values: readonly (string | null)[]): string {
   return [...new Set(values.filter((v): v is string => v !== null && v !== ''))].join(', ');

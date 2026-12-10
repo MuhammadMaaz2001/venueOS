@@ -10,6 +10,8 @@ import { WEB_URL, assertVenueOsOrFree } from './e2e/support/stack';
 //
 //   pnpm --filter @venueos/web e2e                 the journeys (English)
 //   pnpm --filter @venueos/web e2e:screenshots     the report screenshots (login, shell, staff; desktop/360 px)
+//
+// CI also runs the journeys against a production build (`next build` + `next start`, job `e2e-production`).
 const BASE_URL = WEB_URL;
 assertVenueOsOrFree();
 
@@ -34,11 +36,16 @@ export default defineConfig({
     { name: 'journeys', testMatch: /.*\.spec\.ts/, testIgnore: /screenshots\.spec\.ts/ },
     { name: 'screenshots', testMatch: /screenshots\.spec\.ts/ },
   ],
-  webServer: {
-    command: 'pnpm dev',
-    cwd: path.resolve(__dirname, '../..'),
-    url: `${BASE_URL}/login`,
-    reuseExistingServer: true,
-    timeout: 240_000,
-  },
+  // E2E_EXTERNAL_SERVER: the stack was started by the caller (a production build) and `pnpm dev` must never stand in.
+  ...(process.env.E2E_EXTERNAL_SERVER
+    ? {}
+    : {
+        webServer: {
+          command: 'pnpm dev',
+          cwd: path.resolve(__dirname, '../..'),
+          url: `${BASE_URL}/login`,
+          reuseExistingServer: true,
+          timeout: 240_000,
+        },
+      }),
 });

@@ -38,6 +38,10 @@ export function mapDatabaseError(error: unknown): AppError | undefined {
   ) {
     return new SlotTakenError();
   }
+  // A lapsed hold being confirmed or extended: the service checks first; the trigger is the backstop.
+  if (text.includes('bookings_hold_expired')) {
+    return new InvalidStateTransitionError('This hold has expired.');
+  }
   // Combined spaces (docs/05 section 1): the services check first; the triggers are the backstop.
   if (/space_components_(same_venue|no_nesting|parent_not_combined|not_found)/.test(text)) {
     return new InvalidStateTransitionError(

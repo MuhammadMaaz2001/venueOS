@@ -175,7 +175,8 @@ export type BookingActionInput =
   | { action: 'rehold'; id: string; body: { rev: number } }
   | { action: 'confirm'; id: string; body: ConfirmBookingInput }
   | { action: 'cancel'; id: string; body: CancelBookingInput }
-  | { action: 'restore'; id: string; body: { rev: number } };
+  | { action: 'restore'; id: string; body: { rev: number } }
+  | { action: 'record-past'; id: string; body: { rev: number } };
 
 /** hold / extend-hold / rehold / confirm / cancel / restore of one booking. A failure is toasted with booking wording. */
 export function useBookingAction() {
@@ -196,6 +197,8 @@ export function useBookingAction() {
           return unwrap(api.POST('/v1/bookings/{id}/cancel', { params, body: input.body }));
         case 'restore':
           return unwrap(api.POST('/v1/bookings/{id}/restore', { params, body: input.body }));
+        case 'record-past':
+          return unwrap(api.POST('/v1/bookings/{id}/record-past', { params, body: input.body }));
       }
     },
     onSettled: invalidate,

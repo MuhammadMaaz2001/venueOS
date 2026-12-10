@@ -113,7 +113,8 @@ export function createReceiptKind(queue: JobQueue): PdfKindHandler {
       });
       if (!p || !p.receiptNo || p.status !== 'CLEARED' || p.reversedBy) return;
       const to = p.booking.customer.email;
-      if (!to) return;
+      // A past record (docs/05 section 2) emails nothing by itself; staff can still send the receipt by hand.
+      if (!to || p.booking.recordedPastAt) return;
       const already = await tx.messageLog.findFirst({
         where: { tenantId, entityType: 'payment', entityId: paymentId, event: 'receipt.sent' },
         select: { id: true },

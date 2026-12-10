@@ -3907,6 +3907,49 @@
         ]
       }
     },
+    "/v1/bookings/{id}/record-past": {
+      "post": {
+        "description": "For a draft whose dates are all over at the venue. No hold, no expiry, no payment schedule and no email; an overlap is still 409 SLOT_TAKEN. Audited as `booking.record_past`.",
+        "operationId": "BookingsController_recordPast",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,128}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevOnlyDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingDetailResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Record an old event: DRAFT -> CONFIRMED",
+        "tags": [
+          "bookings"
+        ]
+      }
+    },
     "/v1/bookings/{id}/confirm": {
       "post": {
         "description": "Needs the advance (cleared receipts of the advance percentage of the total): else 422 ADVANCE_REQUIRED, unless `override` with `booking.confirm_override` and a reason (audited). The lead becomes WON.",
@@ -5647,6 +5690,7 @@
                       "booking.cancel",
                       "booking.edit_locked",
                       "booking.override_rules",
+                      "bookings.record_past",
                       "payment.view",
                       "payment.record",
                       "payment.reverse",
@@ -5771,6 +5815,7 @@
                 "booking.cancel",
                 "booking.edit_locked",
                 "booking.override_rules",
+                "bookings.record_past",
                 "payment.view",
                 "payment.record",
                 "payment.reverse",
@@ -5908,6 +5953,7 @@
                 "booking.cancel",
                 "booking.edit_locked",
                 "booking.override_rules",
+                "bookings.record_past",
                 "payment.view",
                 "payment.record",
                 "payment.reverse",

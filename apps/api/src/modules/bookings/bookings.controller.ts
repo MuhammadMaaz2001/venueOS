@@ -108,6 +108,22 @@ export class BookingsController {
     return this.bookings.rehold(params.id, body);
   }
 
+  @Post(':id/record-past')
+  @HttpCode(200)
+  @RequirePermission('bookings.record_past')
+  @ApiOperation({
+    summary: 'Record an old event: DRAFT -> CONFIRMED',
+    description:
+      'For a draft whose dates are all over at the venue. No hold, no expiry, no payment schedule and no email; an overlap is still 409 SLOT_TAKEN. Audited as `booking.record_past`.',
+  })
+  @ApiOkResponse({ type: BookingDetailResponseDto })
+  recordPast(
+    @Param() params: BookingIdParamDto,
+    @Body() body: RevOnlyDto,
+  ): Promise<BookingDetailDto> {
+    return this.bookings.recordPast(params.id, body);
+  }
+
   @Post(':id/confirm')
   @HttpCode(200)
   @RequirePermission('booking.confirm')

@@ -39,6 +39,7 @@ export const DUE_ITEMS_SQL = `
     JOIN bookings b ON b.id = i.booking_id
     JOIN tenants t ON t.id = i.tenant_id
    WHERE NOT i.reminded
+     AND b.recorded_past_at IS NULL
      AND b.status IN ('TENTATIVE', 'CONFIRMED')
      AND t.status IN ('TRIAL', 'ACTIVE', 'PAST_DUE')
      AND extract(hour FROM (now() AT TIME ZONE t.timezone)) >= 9
@@ -103,7 +104,9 @@ export class PaymentDueRunJob extends TenantJob<PaymentDueJobPayload> {
       if (!item) return { result: 'NOT_FOUND' };
       if (item.reminded) return { result: 'ALREADY_REMINDED' };
       const b = item.booking;
-      if (b.status !== 'TENTATIVE' && b.status !== 'CONFIRMED') return { result: 'NOT_ACTIVE' };
+      if ((b.status !== 'TENTATIVE' && b.status !== 'CONFIRMED') || b.recordedPastAt) {
+        return { result: 'NOT_ACTIVE' };
+      }
       const tenant = await tx.tenant.findFirst({
         where: { id: tenantId },
         select: { name: true, timezone: true, defaultLocale: true },

@@ -32,8 +32,22 @@ import type { TenantContext } from './support';
 const dateOnly = (d: Date | null): string | null =>
   d === null ? null : d.toISOString().slice(0, 10);
 
-/** A session to price. `reuse` keeps the frozen prices of an existing session where nothing they depend on changed. */
+/** The date and times an existing session was booked with (`startTime` / `endTime`: venue-local clock). */
+export interface BookedTimes {
+  slotId: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  startsAt: Date;
+  endsAt: Date;
+}
+
+/**
+ * A session to price. `reuse` keeps the frozen prices of an existing session where nothing they depend on changed;
+ * `booked` keeps its times while it stays in its slot, whatever the slot template says today (docs/05 section 2).
+ */
 export interface BuildSessionInput extends SessionInput {
+  booked?: BookedTimes | undefined;
   reuse?:
     { frozen: FrozenSessionPricing; spaceId: string; slotId: string; date: string } | undefined;
 }
@@ -168,6 +182,7 @@ export class QuoteBuilder {
       ...new Set(values.filter((v): v is T => v !== null && v !== undefined)),
     ];
     const spaceIds = unique(args.sessions.map((s) => s.spaceId));
+    await this.lockSpaces(tx, spaceIds);
     const slotIds = unique(args.sessions.map((s) => s.slotId));
     const eventTypeIds = unique(args.sessions.map((s) => s.eventTypeId));
     const packageIds = unique(args.sessions.map((s) => s.packageId));
@@ -179,9 +194,8 @@ export class QuoteBuilder {
           where: { id: { in: spaceIds }, tenantId, venueId: venue.id, active: true },
           include: SPACE_WITH_COMPONENTS,
         }),
-        tx.slotTemplate.findMany({
-          where: { id: { in: slotIds }, tenantId, venueId: venue.id, active: true },
-        }),
+        // Deactivated slots too: a session booked in one keeps it (checked below).
+        tx.slotTemplate.findMany({ where: { id: { in: slotIds }, tenantId, venueId: venue.id } }),
         tx.eventType.findMany({ where: { id: { in: eventTypeIds }, tenantId, active: true } }),
         tx.package.findMany({ where: { id: { in: packageIds }, tenantId, active: true } }),
         tx.addOn.findMany({ where: { id: { in: addOnIds }, tenantId, active: true } }),
@@ -210,6 +224,12 @@ export class QuoteBuilder {
     ] as const) {
       if (ids.some((id) => !map.has(id))) throw new NotFoundError();
     }
+    /** A session left in its slot on its date: the template's current rules do not apply to it. */
+    const stays = (input: BuildSessionInput): boolean =>
+      input.booked?.slotId === input.slotId && input.booked.date === input.date;
+    if (args.sessions.some((s) => !stays(s) && !slotMap.get(s.slotId)?.active)) {
+      throw new NotFoundError();
+    }
 
     const taxRate: TaxRateSnapshotDto | null =
       args.taxRate !== undefined
@@ -231,24 +251,32 @@ export class QuoteBuilder {
       if (!parseDateOnly(input.date))
         throw new FieldValidationError(`${path}.date`, 'Enter a real date');
       const weekday = new Date(`${input.date}T00:00:00Z`).getUTCDay();
-      if (slot.daysOfWeek.length > 0 && !slot.daysOfWeek.includes(weekday)) {
+      if (!stays(input) && slot.daysOfWeek.length > 0 && !slot.daysOfWeek.includes(weekday)) {
         throw new FieldValidationError(
           `${path}.date`,
           'This slot is not offered on that day of the week',
         );
       }
-      const times = sessionTimes(
-        {
-          mode: slot.mode,
-          startTime: slot.startTime,
-          endTime: slot.endTime,
-          minHours: slot.minHours,
-          defaultMinHours: tenant.settings.minHours,
-        },
+      // Booked clock times are kept (also on a new date) unless the request names others or picks another slot.
+      const booked = input.booked?.slotId === slot.id ? input.booked : undefined;
+      const keepsClock =
+        booked !== undefined &&
+        (input.startTime ?? booked.startTime) === booked.startTime &&
+        (input.endTime ?? booked.endTime) === booked.endTime;
+      const window = keepsClock
+        ? { mode: 'FIXED' as const, startTime: booked.startTime, endTime: booked.endTime }
+        : { mode: slot.mode, startTime: slot.startTime, endTime: slot.endTime };
+      const computed = sessionTimes(
+        { ...window, minHours: slot.minHours, defaultMinHours: tenant.settings.minHours },
         input.date,
         venue.timezone,
-        { startTime: input.startTime, endTime: input.endTime },
+        keepsClock ? {} : { startTime: input.startTime, endTime: input.endTime },
       );
+      // On the same date the stored instants themselves stay, so nothing about the zone can shift them either.
+      const times =
+        keepsClock && booked.date === input.date
+          ? { ...computed, startsAt: booked.startsAt, endsAt: booked.endsAt }
+          : computed;
 
       // The frozen prices of this session: reused where nothing they depend on changed, else read from the catalogue.
       const reuse = input.reuse;
@@ -433,8 +461,18 @@ export class QuoteBuilder {
     };
   }
 
+  /**
+   * Held until commit: a change of a combined space's halls (which updates the space row) waits for this booking, or this
+   * booking waits for it and then reads the new halls. Without it the two can pass each other and miss a hall.
+   */
+  private async lockSpaces(tx: DbTx, spaceIds: string[]): Promise<void> {
+    await tx.$queryRaw`
+      SELECT id FROM spaces WHERE tenant_id = ${this.caller.tenantId} AND id = ANY(${spaceIds}::text[]) FOR SHARE`;
+  }
+
   /** The physical spaces (and buffers) each of the given spaces blocks; an unknown or foreign id is a 404. */
   async physicalSpaces(tx: DbTx, spaceIds: string[]): Promise<Map<string, PhysicalSpace[]>> {
+    await this.lockSpaces(tx, spaceIds);
     const spaces = await tx.space.findMany({
       where: { id: { in: spaceIds }, tenantId: this.caller.tenantId },
       include: SPACE_WITH_COMPONENTS,

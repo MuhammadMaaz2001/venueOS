@@ -93,7 +93,10 @@ test.describe('payments and receipts', () => {
     await customerDialog.getByLabel(m.Customers.fields.phone, { exact: true }).fill('0300 7654321');
     await customerDialog.getByLabel(m.Customers.fields.email, { exact: true }).fill(customerEmail);
     await customerDialog.getByRole('button', { name: m.Customers.form.create }).click();
-    await expect(ownerPage.getByTestId('customer-list')).toContainText('Hina Malik');
+    // Saving opens the new customer's page. (Looking for the list instead only passed while the dev server was still
+    // compiling that page.)
+    await ownerPage.waitForURL(/\/customers\/[a-z0-9]+$/);
+    await expect(ownerPage.getByRole('heading', { name: 'Hina Malik' })).toBeVisible();
 
     // An accountant and a branch manager (the agent) join.
     await invite(ownerPage, 'en', accountant.email, 'Accountant');

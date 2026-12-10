@@ -13,8 +13,9 @@ import {
   session,
 } from '../../../__tests__/helpers/booking-fixtures';
 import type { BookingWorld } from '../../../__tests__/helpers/booking-fixtures';
-import { code } from '../../../__tests__/helpers/setup-fixtures';
+import { code, makeSlot } from '../../../__tests__/helpers/setup-fixtures';
 import { World } from '../../../__tests__/helpers/world';
+import { localDateOf } from '../../../common/time/zoned';
 
 // Module 8: bookings. The life of a booking (hold, extend, confirm, cancel, restore, re-hold), what the database guards (two
 // holds on one slot, combined spaces, buffers), the venue rules, the advance, changes and re-quoting, hidden prices, scoping.
@@ -1122,6 +1123,454 @@ describe('bookings endpoints', () => {
         expect(res.status, `${method} ${path}`).toBe(400);
         expect(code(res)).toBe('VALIDATION_ERROR');
       }
+    });
+  });
+
+  describe('an expired hold the sweep has not released yet', () => {
+    const lapsed = async () => {
+      const fx = await bookingWorld(t, world);
+      const held = await heldBooking(t, fx);
+      await world.db.tx({ tenantId: fx.c.tenant.id }, (tx) =>
+        tx.booking.updateMany({
+          where: { id: held.id },
+          data: { holdExpiresAt: new Date(Date.now() - 60_000) },
+        }),
+      );
+      return { fx, b: await getBooking(t, fx, held.id) };
+    };
+
+    it('422: cannot be extended', async () => {
+      const { fx, b } = await lapsed();
+      const res = await post(fx, `/v1/bookings/${b.id}/extend-hold`, { rev: b.rev });
+      expect(res.status, JSON.stringify(res.body)).toBe(422);
+      expect(code(res)).toBe('INVALID_STATE_TRANSITION');
+      expect((await getBooking(t, fx, b.id)).holdExpiresAt).toBe(b.holdExpiresAt);
+    });
+
+    it('422: cannot be confirmed, not even with the advance override', async () => {
+      const { fx, b } = await lapsed();
+      const res = await post(fx, `/v1/bookings/${b.id}/confirm`, {
+        rev: b.rev,
+        override: true,
+        reason: 'Paid in person',
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(422);
+      expect(code(res)).toBe('INVALID_STATE_TRANSITION');
+      expect((await getBooking(t, fx, b.id)).status).toBe('TENTATIVE');
+    });
+  });
+
+  describe('a venue without a time zone of its own uses the workspace’s (Asia/Karachi)', () => {
+    /** Venues made before the zone was stored at creation have none. */
+    const noZoneWorld = async () => {
+      const fx = await bookingWorld(t, world);
+      await world.db.tx({ tenantId: fx.c.tenant.id }, (tx) =>
+        tx.venue.updateMany({ where: { id: fx.venue.id }, data: { timezone: null } }),
+      );
+      return fx;
+    };
+    const times = (s: { date: string; startsAt: string; endsAt: string }) => [
+      s.date,
+      s.startsAt,
+      s.endsAt,
+    ];
+
+    it('cancelling another session leaves an hourly session where it was, and its slot stays taken', async () => {
+      const fx = await noZoneWorld();
+      const hourly = await makeSlot(t, fx.c.auth, fx.venue.id, {
+        name: 'Hourly',
+        mode: 'HOURLY',
+        startTime: '09:00',
+        endTime: '23:00',
+      });
+      const evening = session(fx, { slotId: hourly.id, startTime: '18:00', endTime: '22:00' });
+      const other = session(fx, { spaceId: fx.hallB.id, date: day(2) });
+      const held = await heldBooking(t, fx, quoteBody(fx, [evening, other]));
+      const [first, second] = held.sessions;
+
+      const res = await post(fx, `/v1/bookings/${held.id}/sessions/${second.id}/cancel`, {
+        rev: held.rev,
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const kept = BookingDetailSchema.parse(res.body).sessions.find((s) => s.id === first.id);
+      const expected = [day(0), '2031-01-01T13:00:00.000Z', '2031-01-01T17:00:00.000Z'];
+      expect(times(kept as never)).toEqual(expected);
+      const rows = (await occupancies(fx, held.id)).filter((r) => r.sessionId === first.id);
+      expect(rows.map((r) => r.startsAt.toISOString())).toEqual([expected[1]]);
+      const again = await hold(fx, await draft(fx, quoteBody(fx, [evening])));
+      expect(code(again)).toBe('SLOT_TAKEN');
+    });
+
+    it('changing only the guests leaves a full-day session on its date, and its day stays taken', async () => {
+      const fx = await noZoneWorld();
+      const fullDay = await makeSlot(t, fx.c.auth, fx.venue.id, {
+        name: 'Full day',
+        mode: 'FULL_DAY',
+        startTime: undefined,
+        endTime: undefined,
+      });
+      const wholeDay = session(fx, { slotId: fullDay.id });
+      const held = await heldBooking(t, fx, quoteBody(fx, [wholeDay]));
+
+      const res = await patch(fx, `/v1/bookings/${held.id}/sessions/${held.sessions[0].id}`, {
+        rev: held.rev,
+        guests: 220,
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const changed = BookingDetailSchema.parse(res.body).sessions[0];
+      expect(times(changed as never)).toEqual([
+        day(0),
+        '2030-12-31T19:00:00.000Z',
+        '2031-01-01T19:00:00.000Z',
+      ]);
+      const again = await hold(fx, await draft(fx, quoteBody(fx, [wholeDay])));
+      expect(code(again)).toBe('SLOT_TAKEN');
+    });
+  });
+
+  describe('a date that is already over at the venue cannot be held', () => {
+    const MS_DAY = 86_400_000;
+    const yesterday = () => localDateOf(new Date(Date.now() - MS_DAY), 'Asia/Karachi');
+    const on = (fx: BookingWorld, date: string) => quoteBody(fx, [session(fx, { date })]);
+    const inDb = <T>(fx: BookingWorld, fn: Parameters<World['db']['tx']>[1]) =>
+      world.db.tx({ tenantId: fx.c.tenant.id }, fn) as Promise<T>;
+    /** Time passes: the event of a booking that was held in good time is now two days ago. */
+    const letDatePass = (fx: BookingWorld, sessionId: string) =>
+      inDb(fx, async (tx) => {
+        const startsAt = new Date(Date.now() - 2 * MS_DAY);
+        const endsAt = new Date(startsAt.getTime() + 4 * 3_600_000);
+        await tx.bookingSession.update({ where: { id: sessionId }, data: { startsAt, endsAt } });
+        await tx.spaceOccupancy.updateMany({ where: { sessionId }, data: { startsAt, endsAt } });
+      });
+
+    it('422: holding a quotation for yesterday is refused and blocks nothing', async () => {
+      const fx = await bookingWorld(t, world);
+      const b = await draft(fx, on(fx, yesterday()));
+
+      const res = await hold(fx, b);
+      expect(res.status, JSON.stringify(res.body)).toBe(422);
+      expect((await getBooking(t, fx, b.id)).status).toBe('DRAFT');
+      expect(await occupancies(fx, b.id)).toHaveLength(0);
+    });
+
+    it('“today” is the venue’s day, not the server’s or the workspace’s', async () => {
+      // These two zones are 25 hours apart, so today in the western one is always over in the eastern one.
+      const date = localDateOf(new Date(), 'Pacific/Pago_Pago');
+      const statusIn = async (timezone: string) => {
+        const fx = await bookingWorld(t, world);
+        await inDb(fx, (tx) => tx.venue.update({ where: { id: fx.venue.id }, data: { timezone } }));
+        return (await hold(fx, await draft(fx, on(fx, date)))).status;
+      };
+      expect(await statusIn('Pacific/Kiritimati')).toBe(422);
+      expect(await statusIn('Pacific/Pago_Pago')).toBe(200);
+    });
+
+    it('422: no re-hold and no restore to a hold once the date has passed; a confirmed booking restores', async () => {
+      const fx = await bookingWorld(t, world);
+      const held = await heldBooking(t, fx, on(fx, day(50)));
+      const cancelled = await post(fx, `/v1/bookings/${held.id}/cancel`, {
+        rev: held.rev,
+        reason: 'Changed their mind',
+      });
+      await letDatePass(fx, held.sessions[0].id);
+      const restored = await post(fx, `/v1/bookings/${held.id}/restore`, {
+        rev: cancelled.body.rev,
+      });
+      expect(restored.status, JSON.stringify(restored.body)).toBe(422);
+
+      const lapsed = await heldBooking(t, fx, on(fx, day(51)));
+      await letDatePass(fx, lapsed.sessions[0].id);
+      await inDb(fx, (tx) =>
+        tx.booking.update({
+          where: { id: lapsed.id },
+          data: { status: 'EXPIRED', holdExpiresAt: null },
+        }),
+      );
+      const { rev } = await getBooking(t, fx, lapsed.id);
+      const reheld = await post(fx, `/v1/bookings/${lapsed.id}/rehold`, { rev });
+      expect(reheld.status, JSON.stringify(reheld.body)).toBe(422);
+
+      const confirmed = await heldBooking(t, fx, on(fx, day(52)));
+      const ok = await post(fx, `/v1/bookings/${confirmed.id}/confirm`, {
+        rev: confirmed.rev,
+        override: true,
+        reason: 'Old client',
+      });
+      expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+      await inDb(fx, (tx) =>
+        tx.booking.update({
+          where: { id: confirmed.id },
+          data: { status: 'CANCELLED', cancelledFrom: 'CONFIRMED' },
+        }),
+      );
+      await letDatePass(fx, confirmed.sessions[0].id);
+      const current = await getBooking(t, fx, confirmed.id);
+      const back = await post(fx, `/v1/bookings/${confirmed.id}/restore`, { rev: current.rev });
+      expect(back.status, JSON.stringify(back.body)).toBe(200);
+    });
+
+    it('422: a held booking takes no new or moved session on a past date; its past sessions stay editable', async () => {
+      const fx = await bookingWorld(t, world);
+      const b = await heldBooking(
+        t,
+        fx,
+        quoteBody(fx, [session(fx, { date: day(53) }), session(fx, { date: day(54) })]),
+      );
+      const [first, second] = b.sessions as { id: string }[];
+
+      const added = await post(fx, `/v1/bookings/${b.id}/sessions`, {
+        rev: b.rev,
+        session: session(fx, { date: yesterday() }),
+      });
+      expect(added.status, JSON.stringify(added.body)).toBe(422);
+      const moved = await patch(fx, `/v1/bookings/${b.id}/sessions/${second!.id}`, {
+        rev: b.rev,
+        date: yesterday(),
+      });
+      expect(moved.status, JSON.stringify(moved.body)).toBe(422);
+
+      // The first event has taken place; a change to the second one must not be refused because of it.
+      await letDatePass(fx, first!.id);
+      const later = await patch(fx, `/v1/bookings/${b.id}/sessions/${second!.id}`, {
+        rev: b.rev,
+        date: day(55),
+      });
+      expect(later.status, JSON.stringify(later.body)).toBe(200);
+    });
+  });
+
+  describe('a slot template edited after the booking was made', () => {
+    // Dinner is 19:00-23:30 in Asia/Karachi: 14:00-18:30 UTC.
+    const BOOKED = { startsAt: 'T14:00:00.000Z', endsAt: 'T18:30:00.000Z' };
+    const editSlot = async (fx: BookingWorld, slotId: string, change: object) => {
+      const slots = await t.http().get(`/v1/slot-templates?venueId=${fx.venue.id}`).set(fx.c.auth);
+      const { rev } = (slots.body.data as { id: string; rev: number }[]).find(
+        (s) => s.id === slotId,
+      )!;
+      const res = await patch(fx, `/v1/slot-templates/${slotId}`, { rev, ...change });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+    };
+    /** Held: session 1 in Hall A on `day(from)`, session 2 in Hall B the next day; then Dinner moves to 20:00. */
+    const heldThenMoved = async (fx: BookingWorld, from: number) => {
+      const b = await heldBooking(
+        t,
+        fx,
+        quoteBody(fx, [
+          session(fx, { date: day(from) }),
+          session(fx, { date: day(from + 1), spaceId: fx.hallB.id }),
+        ]),
+      );
+      await editSlot(fx, fx.dinner.id, { startTime: '20:00' });
+      return b;
+    };
+    const times = (b: { sessions: { startsAt: string; endsAt: string }[] }, i: number) => ({
+      startsAt: b.sessions[i]!.startsAt,
+      endsAt: b.sessions[i]!.endsAt,
+    });
+    const booked = (date: string) => ({
+      startsAt: date + BOOKED.startsAt,
+      endsAt: date + BOOKED.endsAt,
+    });
+    const blocked = async (fx: BookingWorld, bookingId: string) =>
+      (await occupancies(fx, bookingId))
+        .filter((o) => o.active)
+        .map((o) => ({ startsAt: o.startsAt.toISOString(), endsAt: o.endsAt.toISOString() }));
+
+    it('changing one session’s guests leaves both sessions at the booked time', async () => {
+      const fx = await bookingWorld(t, world);
+      const b = await heldThenMoved(fx, 60);
+      const res = await patch(fx, `/v1/bookings/${b.id}/sessions/${b.sessions[0].id}`, {
+        rev: b.rev,
+        guests: 250,
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(times(res.body, 1)).toEqual(booked(day(61)));
+      expect(times(res.body, 0)).toEqual(booked(day(60)));
+      expect(await blocked(fx, b.id)).toEqual([booked(day(60)), booked(day(61))]);
+    });
+
+    it('a discount leaves both sessions at the booked time', async () => {
+      const fx = await bookingWorld(t, world);
+      const b = await heldThenMoved(fx, 62);
+      const res = await patch(fx, `/v1/bookings/${b.id}`, {
+        rev: b.rev,
+        discount: { type: 'PERCENT', value: '5' },
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(times(res.body, 0)).toEqual(booked(day(62)));
+      expect(times(res.body, 1)).toEqual(booked(day(63)));
+      expect(await blocked(fx, b.id)).toEqual([booked(day(62)), booked(day(63))]);
+    });
+
+    it('cancelling the other session leaves this one at the booked time', async () => {
+      const fx = await bookingWorld(t, world);
+      const b = await heldThenMoved(fx, 64);
+      const res = await post(fx, `/v1/bookings/${b.id}/sessions/${b.sessions[0].id}/cancel`, {
+        rev: b.rev,
+        reason: 'One day only now',
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const left = (res.body.sessions as { status: string }[]).findIndex(
+        (s) => s.status === 'ACTIVE',
+      );
+      expect(times(res.body, left)).toEqual(booked(day(65)));
+      expect(await blocked(fx, b.id)).toEqual([booked(day(65))]);
+    });
+
+    it('a draft whose session list is saved again keeps the quoted times', async () => {
+      const fx = await bookingWorld(t, world);
+      const b = await draft(fx, quoteBody(fx, [session(fx, { date: day(66) })]));
+      await editSlot(fx, fx.dinner.id, { startTime: '20:00' });
+      const res = await patch(fx, `/v1/bookings/${b.id}`, {
+        rev: b.rev,
+        sessions: [{ id: b.sessions[0].id, ...session(fx, { date: day(66), guests: 220 }) }],
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(times(res.body, 0)).toEqual(booked(day(66)));
+    });
+
+    it('a new session and an explicitly changed slot take the template as it is now', async () => {
+      const fx = await bookingWorld(t, world);
+      const b = await heldThenMoved(fx, 67);
+      const added = await post(fx, `/v1/bookings/${b.id}/sessions`, {
+        rev: b.rev,
+        session: session(fx, { date: day(69) }),
+      });
+      expect(added.status, JSON.stringify(added.body)).toBe(201);
+      expect(added.body.sessions[2].startsAt).toBe(`${day(69)}T15:00:00.000Z`);
+
+      const toLunch = await patch(fx, `/v1/bookings/${b.id}/sessions/${b.sessions[0].id}`, {
+        rev: added.body.rev,
+        slotId: fx.lunch.id,
+      });
+      expect(toLunch.status, JSON.stringify(toLunch.body)).toBe(200);
+      expect(toLunch.body.sessions[0].startsAt).toBe(`${day(67)}T07:00:00.000Z`);
+      expect(times(toLunch.body, 1)).toEqual(booked(day(68)));
+    });
+
+    it('a slot since deactivated or limited to other weekdays does not stop changes to the booking', async () => {
+      const fx = await bookingWorld(t, world);
+      const b = await heldThenMoved(fx, 70);
+      const weekday = new Date(`${day(70)}T00:00:00Z`).getUTCDay();
+      await editSlot(fx, fx.dinner.id, { daysOfWeek: [(weekday + 3) % 7], active: false });
+      const res = await patch(fx, `/v1/bookings/${b.id}/sessions/${b.sessions[0].id}`, {
+        rev: b.rev,
+        guests: 250,
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(times(res.body, 0)).toEqual(booked(day(70)));
+    });
+  });
+
+  describe('recording an old event as a past record', () => {
+    const PAST = '2020-03-14';
+    const record = (fx: BookingWorld, b: { id: string; rev: number }, auth = fx.c.auth) =>
+      post(fx, `/v1/bookings/${b.id}/record-past`, { rev: b.rev }, auth);
+    const pastDraft = (fx: BookingWorld, date = PAST) =>
+      draft(fx, quoteBody(fx, [session(fx, { date })]));
+    const member = async (fx: BookingWorld, role: 'branch_manager' | 'sales_agent') => {
+      const m = await world.addMember(fx.c.tenant, { role });
+      return { userId: m.userId, auth: memberAuth(t, m, fx.c) };
+    };
+    const messages = (fx: BookingWorld) =>
+      world.db.tx({ tenantId: fx.c.tenant.id }, (tx) =>
+        tx.messageLog.count({ where: { tenantId: fx.c.tenant.id } }),
+      );
+
+    it('403 for a sales agent; the past date still cannot be held, by anyone', async () => {
+      const fx = await bookingWorld(t, world);
+      const agent = await member(fx, 'sales_agent');
+      const b = await pastDraft(fx);
+      const refused = await record(fx, b, agent.auth);
+      expect(refused.status, JSON.stringify(refused.body)).toBe(403);
+      for (const auth of [agent.auth, fx.c.auth]) {
+        const res = await hold(fx, b, {}, auth);
+        expect(res.status).toBe(422);
+        expect(res.body.error.message).toBe('A date in the past cannot be held.');
+      }
+      expect((await getBooking(t, fx, b.id)).status).toBe('DRAFT');
+      expect(await occupancies(fx, b.id)).toEqual([]);
+    });
+
+    it('200 for a branch manager: CONFIRMED with no hold, the calendar blocked, audited with who entered it', async () => {
+      const fx = await bookingWorld(t, world);
+      const manager = await member(fx, 'branch_manager');
+      const b = await pastDraft(fx);
+      const res = await record(fx, b, manager.auth);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const done = BookingDetailSchema.parse(res.body);
+      expect(done.status).toBe('CONFIRMED');
+      expect(done.number).toMatch(/^BK-\d{4}-0001$/);
+      expect(done.holdExpiresAt).toBeNull();
+      expect(done.timeline.map((e) => e.action)).toContain('booking.record_past');
+      expect(await occupancies(fx, b.id)).toMatchObject([{ active: true }]);
+      const audit = await world.auditRows(fx.c.tenant, {
+        action: 'booking.record_past',
+        entityId: b.id,
+      });
+      expect(audit).toHaveLength(1);
+      expect(audit[0]).toMatchObject({ actorUserId: manager.userId });
+      expect(audit[0]?.after).toMatchObject({ status: 'CONFIRMED', pastRecord: true });
+
+      // Money from the register is recorded against it, with its original date.
+      const paid = await t
+        .http()
+        .post(`/v1/bookings/${b.id}/payments`)
+        .set(manager.auth)
+        .set('Idempotency-Key', `past-record-${b.id}`)
+        .send({ method: 'CASH', amount: '1000.00', receivedAt: `${PAST}T10:00:00.000Z` });
+      expect(paid.status, JSON.stringify(paid.body)).toBe(201);
+    });
+
+    it('409 SLOT_TAKEN for a record that overlaps another booking', async () => {
+      const fx = await bookingWorld(t, world);
+      expect((await record(fx, await pastDraft(fx))).status).toBe(200);
+      const second = await pastDraft(fx);
+      const res = await record(fx, second);
+      expect(res.status).toBe(409);
+      expect(code(res)).toBe('SLOT_TAKEN');
+      expect(await getBooking(t, fx, second.id)).toMatchObject({ status: 'DRAFT', number: null });
+    });
+
+    it('queues no message, neither for the record nor for a payment on it', async () => {
+      const fx = await bookingWorld(t, world);
+      const b = await pastDraft(fx);
+      const before = await messages(fx);
+      expect((await record(fx, b)).status).toBe(200);
+      const paid = await t
+        .http()
+        .post(`/v1/bookings/${b.id}/payments`)
+        .set(fx.c.auth)
+        .set('Idempotency-Key', `past-quiet-${b.id}`)
+        .send({ method: 'CASH', amount: '1000.00' });
+      expect(paid.status, JSON.stringify(paid.body)).toBe(201);
+      expect(await messages(fx)).toBe(before);
+      // No due dates are invented for it, so nothing can be reminded or go overdue.
+      const items = await world.db.tx({ tenantId: fx.c.tenant.id }, (tx) =>
+        tx.paymentScheduleItem.count({ where: { bookingId: b.id } }),
+      );
+      expect(items).toBe(0);
+    });
+
+    it('400, 404, 422: bad body, unknown booking, a date that is not past, not a draft', async () => {
+      const fx = await bookingWorld(t, world);
+      const b = await pastDraft(fx);
+      expect((await post(fx, `/v1/bookings/${b.id}/record-past`, {})).status).toBe(400);
+      expect((await record(fx, { id: 'bk_nope', rev: 1 })).status).toBe(404);
+      const future = await draft(fx, quoteBody(fx, [session(fx, { date: day(80) })]));
+      const mixed = await draft(
+        fx,
+        quoteBody(fx, [session(fx, { date: '2020-03-15' }), session(fx, { date: day(81) })]),
+      );
+      for (const x of [future, mixed]) {
+        const res = await record(fx, x);
+        expect(res.status).toBe(422);
+        expect(code(res)).toBe('INVALID_STATE_TRANSITION');
+      }
+      const done = await record(fx, b);
+      expect(done.status).toBe(200);
+      const again = await record(fx, BookingDetailSchema.parse(done.body));
+      expect(again.status).toBe(422);
     });
   });
 });

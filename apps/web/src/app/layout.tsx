@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
+import { connection } from 'next/server';
 import { NextIntlClientProvider } from 'next-intl';
 import { getLocale, getTranslations } from 'next-intl/server';
 import { Toaster } from '@/components/ui/sonner';
@@ -19,6 +20,10 @@ export async function generateMetadata(): Promise<Metadata> {
 export const viewport: Viewport = { width: 'device-width', initialScale: 1 };
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
+  // Every page is rendered per request. The CSP nonce (src/proxy.ts) is new for each response, and Next.js can only put
+  // it on the script tags while it renders for that request: a page prerendered at build time has none, and the browser
+  // blocks all of its scripts. Do not remove this without another way to allow those scripts.
+  await connection();
   const locale = (await getLocale()) as Locale;
   const dir = directionOf(locale);
 

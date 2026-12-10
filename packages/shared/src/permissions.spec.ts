@@ -15,8 +15,8 @@ import {
 } from './roles.js';
 
 describe('permissions', () => {
-  it('has 46 unique names of the form area.action', () => {
-    expect(PERMISSIONS).toHaveLength(46);
+  it('has 47 unique names of the form area.action', () => {
+    expect(PERMISSIONS).toHaveLength(47);
     expect(new Set(PERMISSIONS).size).toBe(PERMISSIONS.length);
     for (const p of PERMISSIONS) expect(p).toMatch(/^[a-z]+(\.[a-z_]+)+$/);
   });

@@ -22,6 +22,8 @@ import {
   VersionConflictError,
 } from '../../common/errors/domain-errors';
 import { clientMoney, storedMoney, tenantCurrency } from '../../common/money/tenant-money';
+import { occupancyRange } from '../../booking/timing';
+import { SPACE_WITH_COMPONENTS, expandPhysical } from '../bookings/core/quote-builder.service';
 
 interface SpaceRow {
   id: string;
@@ -245,6 +247,11 @@ export class SpacesService {
             componentSpaceId,
           })),
         });
+        await this.blockAddedComponents(
+          tx,
+          id,
+          input.componentIds.filter((c) => !before.componentIds.includes(c)),
+        );
       }
 
       const after = toDto(await this.load(tx, id), currency, this.showRent);
@@ -258,6 +265,44 @@ export class SpacesService {
       });
       return after;
     });
+  }
+
+  /**
+   * A hall added to a combined space is also blocked for the bookings that space already has (docs/05 section 1). Every
+   * booking status gets the rows, so a restore or a new hold covers the hall too; the database decides which rows are
+   * active and refuses the whole change (409 SLOT_TAKEN) if the hall is taken.
+   */
+  private async blockAddedComponents(
+    tx: DbTx,
+    combinedSpaceId: string,
+    addedIds: string[],
+  ): Promise<void> {
+    if (addedIds.length === 0) return;
+    const { tenantId } = this.access;
+    const space = await tx.space.findFirstOrThrow({
+      where: { id: combinedSpaceId, tenantId },
+      include: SPACE_WITH_COMPONENTS,
+    });
+    for (const hall of expandPhysical(space).filter((p) => addedIds.includes(p.id))) {
+      const sessions = await tx.bookingSession.findMany({
+        where: {
+          tenantId,
+          spaceId: combinedSpaceId,
+          status: 'ACTIVE',
+          // Something still ahead on the calendar, and no row for this hall left from an earlier time it was part of it.
+          occupancies: { some: { endsAt: { gt: new Date() } }, none: { spaceId: hall.id } },
+        },
+        select: { id: true, startsAt: true, endsAt: true },
+      });
+      await tx.spaceOccupancy.createMany({
+        data: sessions.map((s) => ({
+          tenantId,
+          sessionId: s.id,
+          spaceId: hall.id,
+          ...occupancyRange(s.startsAt, s.endsAt, hall.setupBufferMin, hall.cleanupBufferMin),
+        })),
+      });
+    }
   }
 
   /** A space of the active tenant inside the caller's venue scope, or 404. */

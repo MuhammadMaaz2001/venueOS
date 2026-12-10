@@ -52,7 +52,7 @@ import type { LocalRuleBreach } from '../../booking/timing';
 import { FrozenSessionPricingSchema } from '../../pricing';
 import { BookingWriter } from './core/booking-writer.service';
 import { QuoteBuilder } from './core/quote-builder.service';
-import type { BuildSessionInput, PhysicalSpace } from './core/quote-builder.service';
+import type { BookedTimes, BuildSessionInput, PhysicalSpace } from './core/quote-builder.service';
 import {
   LeadLink,
   clearedReceived,
@@ -490,6 +490,7 @@ export class BookingsService {
       const sessions = this.activeSessions(await this.sessionRows(tx, b.id));
       if (sessions.length === 0)
         throw new InvalidStateTransitionError('A booking needs at least one session to be held.');
+      this.assertNotPastDate(b, sessions, tenant);
       const overridden = await this.checkRules(tx, b, sessions, tenant, input);
 
       const number = b.number ?? (await nextNumber(tx, tenant, 'booking'));
@@ -554,6 +555,7 @@ export class BookingsService {
       if (b.status !== 'TENTATIVE' || !b.holdExpiresAt) {
         throw new InvalidStateTransitionError('Only a tentative hold can be extended.');
       }
+      this.assertHoldRunning(b);
       if (b.holdExtensions >= 1 && !this.caller.has('booking.extend_hold')) {
         throw new ForbiddenError(
           'A hold can be extended once. More extensions need booking.extend_hold.',
@@ -579,12 +581,99 @@ export class BookingsService {
     });
   }
 
+  /**
+   * An old event entered from the paper register (docs/05 section 2): a DRAFT whose dates are all over goes straight to
+   * CONFIRMED. No hold, no expiry, no payment schedule, and the jobs email nothing about it. The calendar still refuses an
+   * overlap. The completion job makes it COMPLETED once the money recorded against it covers the total.
+   */
+  async recordPast(id: string, input: RevOnlyInput): Promise<BookingDetailDto> {
+    const tenantId = this.caller.tenantId;
+    return this.tenantDb.tx(async (tx) => {
+      const b = await this.loadForAction(tx, id, input.rev);
+      if (b.status !== 'DRAFT')
+        throw new InvalidStateTransitionError('Only a draft can be recorded as a past event.');
+      const tenant = await loadTenantContext(tx, tenantId);
+      const sessions = this.activeSessions(await this.sessionRows(tx, b.id));
+      if (sessions.length === 0)
+        throw new InvalidStateTransitionError('A booking needs at least one session.');
+      const timezone = b.venue.timezone ?? tenant.timezone;
+      const dates = sessions.map((s) => localDateOf(s.startsAt, timezone));
+      const today = localDateOf(new Date(), timezone);
+      if (dates.some((date) => date >= today)) {
+        throw new InvalidStateTransitionError(
+          'Only dates that have already passed can be recorded this way.',
+        );
+      }
+
+      const number = b.number ?? (await nextNumber(tx, tenant, 'booking'));
+      const policy = await this.loadPolicy(tx, b);
+      const now = new Date();
+      const updated = await tx.booking.updateMany({
+        where: { id, tenantId, rev: input.rev },
+        data: {
+          status: 'CONFIRMED',
+          number,
+          confirmedAt: now,
+          recordedPastAt: now,
+          ...(policy
+            ? { cancellationPolicyId: policy.policyId, cancellationSnapshot: policy.snapshot }
+            : {}),
+        },
+      });
+      if (updated.count !== 1) throw new VersionConflictError();
+
+      // After the status change, like a hold: an overlap is the constraint's 409 SLOT_TAKEN.
+      const physical = await this.builder.physicalSpaces(tx, [
+        ...new Set(sessions.map((s) => s.spaceId)),
+      ]);
+      for (const s of sessions) {
+        await this.writer.replaceOccupancies(
+          tx,
+          s.id,
+          s,
+          physical.get(s.spaceId) as PhysicalSpace[],
+        );
+      }
+      await this.leadLink.advance(tx, tenantId, b.leadId, 'WON');
+      await this.audit.record(tx, {
+        action: 'booking.record_past',
+        entityType: 'booking',
+        entityId: id,
+        venueId: b.venueId,
+        before: { status: b.status },
+        after: { status: 'CONFIRMED', number, pastRecord: true, dates },
+      });
+      return this.detail(tx, await this.load(tx, id));
+    });
+  }
+
+  /** The calendar is never newly blocked for a day that is already over at the venue (docs/05 section 2). */
+  private assertNotPastDate(
+    b: BookingRow,
+    sessions: readonly { startsAt: Date }[],
+    tenant: TenantContext,
+  ): void {
+    const timezone = b.venue.timezone ?? tenant.timezone;
+    const today = localDateOf(new Date(), timezone);
+    if (sessions.some((s) => localDateOf(s.startsAt, timezone) < today)) {
+      throw new InvalidStateTransitionError('A date in the past cannot be held.');
+    }
+  }
+
+  /** A hold ends exactly at `holdExpiresAt`, also before the sweep has released it (docs/05 section 18). */
+  private assertHoldRunning(b: BookingRow): void {
+    if (b.holdExpiresAt && b.holdExpiresAt.getTime() <= Date.now()) {
+      throw new InvalidStateTransitionError('This hold has expired.');
+    }
+  }
+
   /** TENTATIVE -> CONFIRMED when the cleared receipts cover the advance, or with `booking.confirm_override` and a reason. */
   async confirm(id: string, input: ConfirmBookingInput): Promise<BookingDetailDto> {
     const tenantId = this.caller.tenantId;
     return this.tenantDb.tx(async (tx) => {
       const b = await this.loadForAction(tx, id, input.rev);
       const to = this.transition(b, 'confirm');
+      this.assertHoldRunning(b);
       const tenant = await loadTenantContext(tx, tenantId);
       const received = await clearedReceived(tx, tenantId, id);
       const met = advanceMet(received, b.grandTotal.toString(), tenant.settings.advancePct);
@@ -734,6 +823,11 @@ export class BookingsService {
       const to = this.transition(b, action);
       const tenant = await loadTenantContext(tx, tenantId);
       const holds = to === 'TENTATIVE';
+      // Putting a confirmed booking back is a correction of the record, so only a new hold is date-checked.
+      if (holds) {
+        const sessions = this.activeSessions(await this.sessionRows(tx, b.id));
+        this.assertNotPastDate(b, sessions, tenant);
+      }
       const updated = await tx.booking.updateMany({
         where: { id, tenantId, rev: input.rev },
         data: {
@@ -816,6 +910,7 @@ export class BookingsService {
       }
 
       const rows = await this.sessionRows(tx, b.id);
+      const tenant = await loadTenantContext(tx, tenantId);
       let inputs: BuildSessionInput[];
       let ids: (string | null)[];
       if (input.sessions) {
@@ -824,7 +919,8 @@ export class BookingsService {
         ids = [];
         for (const s of input.sessions) {
           if (s.id !== undefined && !known.has(s.id)) throw new NotFoundError();
-          inputs.push({ ...s });
+          const row = s.id === undefined ? undefined : known.get(s.id);
+          inputs.push({ ...s, booked: row && this.bookedTimes(row, b, tenant) });
           ids.push(s.id ?? null);
         }
         // Sessions that are no longer listed are cancelled (sessions are never deleted).
@@ -838,7 +934,7 @@ export class BookingsService {
         }
       } else {
         const active = this.activeSessions(rows);
-        inputs = active.map((r) => this.toInput(r, b, input.requote === 'CURRENT'));
+        inputs = active.map((r) => this.toInput(r, b, input.requote === 'CURRENT', tenant));
         ids = active.map((r) => r.id);
       }
       const discount = discountChanged ? (input.discount ?? null) : stored.discount;
@@ -872,7 +968,10 @@ export class BookingsService {
       const active = this.activeSessions(rows);
       const added: BuildSessionInput = { ...input.session };
       delete added.id;
-      const inputs = [...active.map((r) => this.toInput(r, b, input.requote === 'CURRENT')), added];
+      const inputs = [
+        ...active.map((r) => this.toInput(r, b, input.requote === 'CURRENT', tenant)),
+        added,
+      ];
       const ids: (string | null)[] = [...active.map((r) => r.id), null];
       await this.requote(
         tx,
@@ -910,7 +1009,7 @@ export class BookingsService {
       if (!target) throw new NotFoundError();
       const mode = input.requote ?? 'FROZEN';
       const inputs = active.map((r) => {
-        const base = this.toInput(r, b, mode === 'CURRENT');
+        const base = this.toInput(r, b, mode === 'CURRENT', tenant);
         if (r.id !== sessionId) return base;
         const next: BuildSessionInput = { ...base };
         if (input.spaceId !== undefined) next.spaceId = input.spaceId;
@@ -984,7 +1083,7 @@ export class BookingsService {
         tx,
         b,
         rows,
-        remaining.map((r) => this.toInput(r, b, false)),
+        remaining.map((r) => this.toInput(r, b, false, tenant)),
         remaining.map((r) => r.id),
         {
           discount: readBookingPricing(b.pricing).discount,
@@ -1000,10 +1099,17 @@ export class BookingsService {
   }
 
   /** A stored session as quote input; `fresh` drops the frozen prices (re-quote at current rates). */
-  private toInput(row: SessionRow, b: BookingRow, fresh: boolean): BuildSessionInput {
-    const timezone = b.venue.timezone ?? 'UTC';
+  private toInput(
+    row: SessionRow,
+    b: BookingRow,
+    fresh: boolean,
+    tenant: TenantContext,
+  ): BuildSessionInput {
+    // The same zone the session was built in (QuoteBuilder): else an untouched session moves when it is re-quoted.
+    const timezone = b.venue.timezone ?? tenant.timezone;
     const frozen = FrozenSessionPricingSchema.safeParse(row.pricing);
-    const date = localDateOf(row.startsAt, timezone);
+    const booked = this.bookedTimes(row, b, tenant);
+    const { date } = booked;
     const selections = Array.isArray(row.addOns)
       ? (row.addOns as { addOnId?: unknown; quantity?: unknown }[]).flatMap((a) =>
           typeof a.addOnId === 'string' && typeof a.quantity === 'number'
@@ -1016,6 +1122,7 @@ export class BookingsService {
       spaceId: row.spaceId,
       date,
       slotId: row.slotId ?? '',
+      booked,
       ...(row.slot?.mode === 'HOURLY'
         ? {
             startTime: localTimeOf(row.startsAt, timezone),
@@ -1033,6 +1140,18 @@ export class BookingsService {
         !fresh && frozen.success && b.status !== 'DRAFT'
           ? { frozen: frozen.data, spaceId: row.spaceId, slotId: row.slotId ?? '', date }
           : undefined,
+    };
+  }
+
+  private bookedTimes(row: SessionRow, b: BookingRow, tenant: TenantContext): BookedTimes {
+    const timezone = b.venue.timezone ?? tenant.timezone;
+    return {
+      slotId: row.slotId ?? '',
+      date: localDateOf(row.startsAt, timezone),
+      startTime: localTimeOf(row.startsAt, timezone),
+      endTime: localTimeOf(row.endsAt, timezone),
+      startsAt: row.startsAt,
+      endsAt: row.endsAt,
     };
   }
 
@@ -1129,6 +1248,19 @@ export class BookingsService {
       } else {
         throw new LocalRuleError('A rule of this venue prevents this.', { breaches: [first] });
       }
+    }
+
+    if (blocking) {
+      // What this request itself puts on the calendar: a new session, or the one being edited. Another session that has
+      // already taken place never stands in the way.
+      const placed = built.sessions.filter(
+        (s) => changedIdx.includes(s.index) && (!ids[s.index] || ids[s.index] === extra.touched),
+      );
+      this.assertNotPastDate(
+        b,
+        placed.map((s) => s.times),
+        tenant,
+      );
     }
 
     const before = { grandTotal: b.grandTotal.toString(), quoteVersion: b.quoteVersion };
